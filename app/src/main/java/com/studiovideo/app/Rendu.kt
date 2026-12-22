@@ -30,30 +30,43 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
-/** Fabrique la vidéo MP4 : voix, images avec zoom lent, sous-titres karaoké, bandeau de titre. */
+/**
+ * Fabrique la vidéo MP4 : voix, décor avec zoom lent, personnages animés (style « anime »),
+ * sous-titres karaoké, bandeau de titre.
+ *
+ * Les images sont dessinées au rythme réel (30 par seconde) et horodatées par le système :
+ * les sous-titres et la bouche des personnages restent synchronisés avec le son.
+ */
 class Rendu(private val ctx: Context, private val r: Reglages, private val voix: Voix) {
     companion object {
         const val IPS = 30
-        private const val PAUSE_DEBUT = 0.3
+        private const val PAUSE_DEBUT = 0.6
         private const val PAUSE_ENTRE = 0.25
-        private const val PAUSE_SCENE = 0.4
+        private const val PAUSE_SCENE = 0.35
         private val JAUNE = Color.rgb(255, 214, 10)
     }
 
-    private class Groupe(val debut: Double, val fin: Double, val mots: List<Pair<Double, String>>)
+    private class Groupe(val debut: Double, val fin: Double, val mots: List<Pair<Double, String>>, val qui: String?)
     private class Plan(val index: Int, val debut: Double, val fin: Double)
+    private class Ligne(val debut: Double, val fin: Double, val qui: String?)
 
     @Volatile var annule = false
 
     fun creer(p: Projet, progres: (String, Float) -> Unit): Uri {
         // ---------- 1. voix
+        val geminiActif = r.moteurVoix == "gemini" && r.gemini.isNotBlank()
+        val cacheVoix = File(ctx.cacheDir, "voix_gemini").apply { mkdirs() }
         val morceaux = mutableListOf(Audio.silence(PAUSE_DEBUT))
         var t = PAUSE_DEBUT
         val plans = mutableListOf<Plan>()
         val groupes = mutableListOf<Groupe>()
+        val lignes = mutableListOf<Ligne>()
         val total = p.scenes.sumOf { it.repliques.size }.coerceAtLeast(1)
         var fait = 0
+        var replisAndroid = 0
         val hommes = p.persos.filter { it.genre == "homme" }
         val femmes = p.persos.filter { it.genre == "femme" }
         p.scenes.forEachIndexed { i, s ->
@@ -62,14 +75,23 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
                 if (annule) throw ErreurStudio("Création annulée.")
                 progres("Voix ${fait + 1}/$total…", 0.3f * fait / total)
                 val perso = p.persoDe(rep.qui)
-                val (nomVoix, hauteur) = when {
-                    perso == null -> r.voixNarrateur to 1.0f
-                    perso.genre == "femme" -> r.voixFemme to ((if (r.voixFemme.isBlank()) 1.25f else 1.1f) + 0.1f * femmes.indexOf(perso))
-                    else -> r.voixHomme to ((if (r.voixHomme.isBlank()) 0.85f else 0.95f) - 0.08f * hommes.indexOf(perso))
-                }
-                val parole = voix.synthetiser(rep.texte, nomVoix, hauteur, r.vitesse, r.langue)
+                val parole = if (geminiActif) {
+                    val nomVoix = when {
+                        perso == null -> r.geminiNarrateur
+                        perso.genre == "femme" -> GeminiVoix.voixPour("femme", femmes.indexOf(perso), r.geminiFemme)
+                        else -> GeminiVoix.voixPour("homme", hommes.indexOf(perso), r.geminiHomme)
+                    }
+                    try {
+                        GeminiVoix.synthetiser(cacheVoix, r.gemini, rep.texte, nomVoix, r.styleVoix) { progres(it, 0.3f * fait / total) }
+                    } catch (e: ErreurStudio) {
+                        if (e.message?.contains("Clé Gemini") == true) throw e
+                        replisAndroid++
+                        voixAndroid(rep.texte, perso, hommes, femmes)
+                    }
+                } else voixAndroid(rep.texte, perso, hommes, femmes)
                 morceaux.add(parole.pcm)
-                groupes.addAll(grouper(parole.mots.map { (x, m) -> (t + x) to m }, t + parole.duree))
+                lignes.add(Ligne(t, t + parole.duree, perso?.nom))
+                groupes.addAll(grouper(parole.mots.map { (x, m) -> (t + x) to m }, t + parole.duree, perso?.nom))
                 t += parole.duree
                 morceaux.add(Audio.silence(PAUSE_ENTRE)); t += PAUSE_ENTRE
                 fait++
@@ -77,17 +99,21 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
             morceaux.add(Audio.silence(PAUSE_SCENE)); t += PAUSE_SCENE
             plans.add(Plan(i, debutScene, t))
         }
-        morceaux.add(Audio.silence(0.5)); t += 0.5
+        morceaux.add(Audio.silence(0.6)); t += 0.6
         val duree = t
         val pcm = ShortArray(morceaux.sumOf { it.size })
         var pos = 0
         for (m in morceaux) { System.arraycopy(m, 0, pcm, pos, m.size); pos += m.size }
+        if (replisAndroid > 0) progres("$replisAndroid réplique(s) avec la voix du téléphone (Gemini indisponible)", 0.3f)
 
-        // ---------- 2. son AAC
+        // ---------- 2. ouverture de la bouche : volume de la voix, 30 fois par seconde
+        val niveaux = niveauxBouche(pcm, lignes)
+
+        // ---------- 3. son AAC
         progres("Encodage du son…", 0.32f)
         val (formatAudio, echantillonsAudio) = encoderAudio(pcm)
 
-        // ---------- 3. image
+        // ---------- 4. images, au rythme réel
         val (W, H) = tailleVideo()
         val temp = File(ctx.cacheDir, "rendu.mp4").apply { delete() }
         val mux = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -106,19 +132,27 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         var erreurSortie: Throwable? = null
         val sortie = Thread {
             try {
-                viderEncodeur(enc, mux, formatAudio, echantillonsAudio)
+                viderEncodeur(enc, mux, formatAudio, echantillonsAudio, duree)
             } catch (e: Throwable) {
                 erreurSortie = e
             }
         }
         sortie.start()
 
-        val dessin = Dessin(p, W, H)
-        val nbImages = (duree * IPS).toInt() + 1
+        val dessin = Dessin(p, W, H, lignes, niveaux)
+        val periode = 1_000_000_000L / IPS
         try {
-            for (i in 0 until nbImages) {
+            val depart = System.nanoTime()
+            var i = 0L
+            while (true) {
                 if (annule || erreurSortie != null) break
-                val ti = i.toDouble() / IPS
+                // attendre l'instant exact de l'image n° i (horloge réelle)
+                val cible = depart + i * periode
+                val attente = cible - System.nanoTime()
+                if (attente > 0) Thread.sleep(attente / 1_000_000, (attente % 1_000_000).toInt())
+                // si le téléphone prend du retard, on dessine l'instant réel (le son reste calé)
+                val ti = max(i * periode, System.nanoTime() - depart) / 1e9
+                if (ti > duree) break
                 val plan = plans.lastOrNull { ti >= it.debut } ?: plans.first()
                 val c = surface.lockHardwareCanvas()
                 try {
@@ -127,7 +161,8 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
                 } finally {
                     surface.unlockCanvasAndPost(c)
                 }
-                if (i % IPS == 0) progres("Image ${(ti).toInt()} s / ${duree.toInt()} s…", 0.35f + 0.6f * i / nbImages)
+                i = ((System.nanoTime() - depart) / periode) + 1
+                if (i % IPS == 0L) progres("Animation ${ti.toInt()} s / ${duree.toInt()} s…", 0.35f + 0.6f * (ti / duree).toFloat())
             }
             enc.signalEndOfInputStream()
             sortie.join(120_000)
@@ -141,7 +176,7 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         erreurSortie?.let { throw ErreurStudio("Erreur d'encodage vidéo : ${it.message}") }
         if (annule) throw ErreurStudio("Création annulée.")
 
-        // ---------- 4. copie dans Films/StudioVideo
+        // ---------- 5. copie dans Films/StudioVideo
         progres("Enregistrement…", 0.97f)
         val nom = "StudioVideo_" + p.titre.replace(Regex("[^\\p{L}\\p{N}]+"), "_").take(40) + "_" +
             SimpleDateFormat("yyyyMMdd_HHmm", Locale.ROOT).format(Date()) + ".mp4"
@@ -163,8 +198,44 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         return uri
     }
 
+    private fun voixAndroid(texte: String, perso: Perso?, hommes: List<Perso>, femmes: List<Perso>): Parole {
+        val (nomVoix, hauteur) = when {
+            perso == null -> r.voixNarrateur to 1.0f
+            perso.genre == "femme" -> r.voixFemme to ((if (r.voixFemme.isBlank()) 1.25f else 1.1f) + 0.1f * femmes.indexOf(perso))
+            else -> r.voixHomme to ((if (r.voixHomme.isBlank()) 0.85f else 0.95f) - 0.08f * hommes.indexOf(perso))
+        }
+        return voix.synthetiser(texte, nomVoix, hauteur, r.vitesse, r.langue)
+    }
+
+    /** Niveau d'ouverture de la bouche (0 à 4) pour chaque 1/30 s, calculé sur la voix réelle. */
+    private fun niveauxBouche(pcm: ShortArray, lignes: List<Ligne>): IntArray {
+        val n = pcm.size * IPS / Audio.TAUX + 1
+        val ech = Audio.TAUX / IPS
+        val rms = DoubleArray(n)
+        for (k in 0 until n) {
+            var somme = 0.0
+            val a = k * ech
+            val b = min(pcm.size, a + ech)
+            for (j in a until b) { val v = pcm[j].toDouble(); somme += v * v }
+            rms[k] = if (b > a) sqrt(somme / (b - a)) else 0.0
+        }
+        val niveaux = IntArray(n)
+        for (l in lignes) {
+            val i0 = (l.debut * IPS).toInt().coerceIn(0, n - 1)
+            val i1 = (l.fin * IPS).toInt().coerceIn(i0, n - 1)
+            val tri = rms.copyOfRange(i0, i1 + 1).sorted()
+            val ref = tri[(tri.size * 0.9).toInt().coerceAtMost(tri.size - 1)]
+            if (ref <= 0) continue
+            for (k in i0..i1) {
+                val x = rms[k] / ref
+                niveaux[k] = when { x < 0.15 -> 0; x < 0.38 -> 1; x < 0.6 -> 2; x < 0.85 -> 3; else -> 4 }
+            }
+        }
+        return niveaux
+    }
+
     /** Groupes de 3 mots maximum, coupés après la ponctuation. */
-    private fun grouper(mots: List<Pair<Double, String>>, finLigne: Double): List<Groupe> {
+    private fun grouper(mots: List<Pair<Double, String>>, finLigne: Double, qui: String?): List<Groupe> {
         val paquets = mutableListOf<MutableList<Pair<Double, String>>>()
         var cur = mutableListOf<Pair<Double, String>>()
         for (m in mots) {
@@ -174,7 +245,7 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         if (cur.isNotEmpty()) paquets.add(cur)
         return paquets.mapIndexed { i, g ->
             val fin = if (i + 1 < paquets.size) paquets[i + 1].first().first else finLigne + 0.15
-            Groupe(g.first().first, max(fin, g.first().first + 0.3), g)
+            Groupe(g.first().first, max(fin, g.first().first + 0.3), g, qui)
         }
     }
 
@@ -245,12 +316,15 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         return (formatSortie ?: throw ErreurStudio("Encodage du son impossible.")) to res
     }
 
+    /** Écrit les images encodées. Horodatage = instant réel où l'image a été dessinée. */
     private fun viderEncodeur(enc: MediaCodec, mux: MediaMuxer, formatAudio: MediaFormat,
-                              audio: List<Triple<ByteArray, Long, Int>>) {
+                              audio: List<Triple<ByteArray, Long, Int>>, duree: Double) {
         val info = MediaCodec.BufferInfo()
         var pisteV = -1
         var demarre = false
-        var n = 0L
+        var premier = -1L
+        var dernier = -1L
+        val maxUs = (duree * 1_000_000).toLong() + 1_000_000
         while (true) {
             val o = enc.dequeueOutputBuffer(info, 10_000)
             when {
@@ -270,9 +344,12 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
                     val b = enc.getOutputBuffer(o)!!
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
                     if (info.size > 0 && demarre) {
-                        // horodatage régulier : 30 images par seconde exactement
-                        info.presentationTimeUs = n * 1_000_000L / IPS
-                        n++
+                        if (premier < 0) premier = info.presentationTimeUs
+                        var pts = info.presentationTimeUs - premier
+                        // sécurité : horodatage toujours croissant et raisonnable
+                        if (pts <= dernier || pts > maxUs) pts = dernier + 1_000_000L / IPS
+                        dernier = pts
+                        info.presentationTimeUs = pts
                         b.position(info.offset); b.limit(info.offset + info.size)
                         mux.writeSampleData(pisteV, b, info)
                     }
@@ -287,7 +364,7 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
     }
 
     /** Dessin d'une image de la vidéo. */
-    private inner class Dessin(val p: Projet, val W: Int, val H: Int) {
+    private inner class Dessin(val p: Projet, val W: Int, val H: Int, val lignes: List<Ligne>, val niveaux: IntArray) {
         private var indexCharge = -1
         private var fond: Bitmap? = null
         private val filtre = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -298,6 +375,19 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
             typeface = gras; textSize = taille; style = Paint.Style.STROKE
             strokeWidth = taille * 0.16f; strokeJoin = Paint.Join.ROUND; color = Color.BLACK
         }
+        private val anime = p.style == "anime"
+        private val acteurs = if (anime) p.persos.take(3) else emptyList()
+        private val couleurs = acteurs.mapIndexed { i, a -> Personnages.couleurDe(a, i) }
+        private val positions = when (acteurs.size) { 1 -> listOf(0.5f); 2 -> listOf(0.27f, 0.73f); else -> listOf(0.18f, 0.5f, 0.82f) }
+        private val hauteurPerso = H * (if (acteurs.size >= 3) 0.25f else 0.30f)
+        private val sol = H * 0.83f
+        private val clignements: List<List<Double>> = acteurs.map { a ->
+            val rnd = java.util.Random(a.nom.hashCode().toLong())
+            val l = mutableListOf<Double>()
+            var x = 1.0 + rnd.nextDouble() * 2
+            while (x < 600) { l.add(x); x += 2.2 + rnd.nextDouble() * 2.6 }
+            l
+        }
         private val bandeau: StaticLayout? = if (p.titre.isNotBlank()) {
             val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = gras; textSize = W * 0.06f; color = Color.rgb(20, 20, 20) }
             StaticLayout.Builder.obtain(p.titre, 0, p.titre.length, tp, (W * 0.8f).toInt())
@@ -306,23 +396,46 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         private val credit = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = W * 0.024f; color = Color.WHITE; setShadowLayer(4f, 0f, 0f, Color.BLACK)
         }
+        private val etiquette = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = gras; textSize = W * 0.042f; color = Color.WHITE }
 
         fun image(c: Canvas, scene: Int, avancement: Double, groupe: Groupe?, t: Double) {
             charger(scene)
             c.drawColor(Color.BLACK)
-            val zoom = (if (scene % 2 == 0) 1.0 + 0.08 * avancement else 1.08 - 0.08 * avancement).toFloat()
+            val zoom = (if (scene % 2 == 0) 1.0 + 0.06 * avancement else 1.06 - 0.06 * avancement).toFloat()
             fond?.let {
                 c.save()
                 c.scale(zoom, zoom, W / 2f, H / 2f)
                 c.drawBitmap(it, 0f, 0f, filtre)
                 c.restore()
             }
+            if (anime) dessinerActeurs(c, t)
             if (scene == 0 && bandeau != null) dessinerBandeau(c)
             val cr = p.scenes[scene].credit
-            if (cr != null && !cr.contains("IA")) {
-                c.drawText(cr, W * 0.04f, H * 0.80f, credit)
-            }
+            if (cr != null && !cr.contains("IA")) c.drawText(cr, W * 0.04f, H * 0.80f, credit)
             if (groupe != null) dessinerSousTitre(c, groupe, t)
+        }
+
+        private fun dessinerActeurs(c: Canvas, t: Double) {
+            val ligne = lignes.lastOrNull { t >= it.debut && t < it.fin }
+            val parle = ligne?.qui
+            val k = (t * IPS).toInt().coerceIn(0, niveaux.size - 1)
+            acteurs.forEachIndexed { i, a ->
+                val cx = W * positions[i]
+                val luiParle = parle != null && parle.equals(a.nom, ignoreCase = true)
+                val regard = when {
+                    parle == null || luiParle -> 0f
+                    else -> {
+                        val j = acteurs.indexOfFirst { it.nom.equals(parle, ignoreCase = true) }
+                        if (j < 0) 0f else if (positions[j] > positions[i]) 1f else -1f
+                    }
+                }
+                val cligne = clignements[i].any { t - it in 0.0..0.13 }
+                var dy = (sin(t * 2 * Math.PI * 0.5 + i * 2.1) * H * 0.004).toFloat()
+                if (luiParle && ligne != null) dy -= Personnages.saut(t, ligne.debut) * H * 0.012f
+                dy += Personnages.entree(t, 0.12 * i) * hauteurPerso * 1.3f
+                Personnages.dessiner(c, a.forme, couleurs[i], cx, sol + dy, hauteurPerso,
+                    Personnages.Pose(regard, cligne, if (luiParle) niveaux[k] else 0, luiParle, t))
+            }
         }
 
         private fun dessinerBandeau(c: Canvas) {
@@ -345,23 +458,34 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         private fun dessinerSousTitre(c: Canvas, g: Groupe, t: Double) {
             val rtl = g.mots.any { (_, m) -> m.any { ch -> Character.getDirectionality(ch).let {
                 it == Character.DIRECTIONALITY_RIGHT_TO_LEFT || it == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC } } }
-            val mots = if (rtl) g.mots.reversed() else g.mots
-            var echelle = 1f
+            val ordre = if (rtl) g.mots.indices.reversed() else g.mots.indices
             val espace = remplissage.measureText(" ")
-            var largeur = mots.sumOf { remplissage.measureText(it.second).toDouble() }.toFloat() + espace * (mots.size - 1)
+            var largeur = g.mots.sumOf { remplissage.measureText(it.second).toDouble() }.toFloat() + espace * (g.mots.size - 1)
+            var echelle = 1f
             if (largeur > W * 0.9f) { echelle = W * 0.9f / largeur; largeur *= echelle }
             remplissage.textSize = taille * echelle
             contour.textSize = taille * echelle
             contour.strokeWidth = taille * echelle * 0.16f
             val actif = g.mots.indexOfLast { it.first <= t }
+            val y = if (anime) H * 0.42f else H * 0.66f
+            // étiquette du nom de celui qui parle (couleur du personnage)
+            val j = acteurs.indexOfFirst { it.nom.equals(g.qui ?: "", ignoreCase = true) }
+            if (j >= 0) {
+                val nom = acteurs[j].nom
+                val lw = etiquette.measureText(nom) + W * 0.05f
+                val lh = etiquette.textSize * 1.6f
+                val top = y - taille * echelle - lh - 12
+                c.drawRoundRect(RectF((W - lw) / 2, top, (W + lw) / 2, top + lh), lh / 2, lh / 2,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = couleurs[j] })
+                c.drawText(nom, (W - etiquette.measureText(nom)) / 2, top + lh * 0.7f, etiquette)
+            }
             var x = (W - largeur) / 2f
-            val y = H * 0.66f
-            for (m in mots) {
-                val indexReel = g.mots.indexOf(m)
-                c.drawText(m.second, x, y, contour)
-                remplissage.color = if (indexReel == actif) JAUNE else Color.WHITE
-                c.drawText(m.second, x, y, remplissage)
-                x += remplissage.measureText(m.second) + espace * echelle
+            for (idx in ordre) {
+                val m = g.mots[idx].second
+                c.drawText(m, x, y, contour)
+                remplissage.color = if (idx == actif) JAUNE else Color.WHITE
+                c.drawText(m, x, y, remplissage)
+                x += remplissage.measureText(m) + espace * echelle
             }
             remplissage.textSize = taille
             contour.textSize = taille
@@ -389,11 +513,9 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
             val couvrir = max(W / src.width.toFloat(), H / src.height.toFloat())
             val ecartFormat = abs(ln((src.width / src.height.toFloat()) / (W / H.toFloat())))
             if (ecartFormat > 0.45f) {
-                // fond flou (réduction puis agrandissement) + image entière au centre
                 val mini = Bitmap.createScaledBitmap(src, max(1, W / 16), max(1, H / 16), true)
                 c.drawBitmap(mini, null, RectF(0f, 0f, W.toFloat(), H.toFloat()), filtre)
                 c.drawColor(Color.argb(70, 0, 0, 0))
-                mini.recycle()
                 val ajuster = min(W / src.width.toFloat(), H / src.height.toFloat()) * 0.96f
                 val w = src.width * ajuster; val h = src.height * ajuster
                 c.drawBitmap(src, null, RectF((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), filtre)
@@ -401,7 +523,6 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
                 val w = src.width * couvrir; val h = src.height * couvrir
                 c.drawBitmap(src, null, RectF((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), filtre)
             }
-            src.recycle()
             fond = cible
         }
 

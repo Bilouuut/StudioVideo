@@ -217,10 +217,11 @@ class MainActivity : Activity() {
         val c = colonne(20, 10)
         val sujet = champ("Sujet de la vidéo", sujetInitial)
         val styles = RadioGroup(this)
-        val r3d = RadioButton(this).apply { text = "Dessin animé 3D (images IA)"; id = View.generateViewId() }
+        val rAnime = RadioButton(this).apply { text = "Dessin animé : personnages qui bougent et parlent"; id = View.generateViewId() }
+        val r3d = RadioButton(this).apply { text = "Illustrations 3D (images fixes)"; id = View.generateViewId() }
         val rPhoto = RadioButton(this).apply { text = "Photos réelles + voix off"; id = View.generateViewId() }
-        styles.addView(r3d); styles.addView(rPhoto)
-        styles.check(if (articles != null) rPhoto.id else r3d.id)
+        styles.addView(rAnime); styles.addView(r3d); styles.addView(rPhoto)
+        styles.check(rAnime.id)
         val duree = liste(DUREES.map { if (it < 60) "$it s" else "${it / 60} min${if (it % 60 != 0) " 30" else ""}" }, 2)
         c.addView(sujet); c.addView(texte("Style", 13f, true, Couleurs.DOUX)); c.addView(styles)
         c.addView(rangee(texte("Durée :"), duree))
@@ -231,7 +232,7 @@ class MainActivity : Activity() {
             .setPositiveButton("✨ Écrire") { _, _ ->
                 val s = sujet.text.toString().trim()
                 if (s.isEmpty()) { info("Indique un sujet."); return@setPositiveButton }
-                val style = if (styles.checkedRadioButtonId == rPhoto.id) "photo" else "3d"
+                val style = when (styles.checkedRadioButtonId) { rPhoto.id -> "photo"; r3d.id -> "3d"; else -> "anime" }
                 val d = DUREES[duree.selectedItemPosition]
                 enFond("Écriture du script", { suivi ->
                     Ecrivain.ecrire(reglages, s, style, d, articles) { suivi.texte(it) }.also { it.enregistrer(this) }
@@ -252,10 +253,10 @@ class MainActivity : Activity() {
         c.addView(texte("✏️ Mes vidéos en préparation", 20f, true))
         c.addView(pleineLargeur(bouton("✨ Nouvelle vidéo avec l'IA", "principal") { dialogueNouveau("", null) }))
         c.addView(pleineLargeur(bouton("＋ Projet vide") {
-            val p = Projet.nouveau("Ma vidéo", "3d")
-            p.persos.add(Perso("Zaki", "homme", "a small round orange fox cub with big green eyes and a blue scarf"))
-            p.persos.add(Perso("Lina", "femme", "a cheerful white bunny with pink cheeks and a yellow backpack"))
-            p.scenes.add(Scene("Zaki running towards Lina in a sunny park, wide shot", "", mutableListOf(
+            val p = Projet.nouveau("Ma vidéo", "anime")
+            p.persos.add(Perso("Zaki", "homme", "", "#F4A261", "rond"))
+            p.persos.add(Perso("Lina", "femme", "", "#8AC926", "chat"))
+            p.scenes.add(Scene("a sunny park with green hills, trees and flowers", "", mutableListOf(
                 Replique("Zaki", "Lina ! Tu sais quoi ?"), Replique("Lina", "Non, raconte !"))))
             p.enregistrer(this)
             ouvrirEditeur(p)
@@ -267,7 +268,7 @@ class MainActivity : Activity() {
             val k = carte()
             k.addView(texte(p.titre.ifBlank { "Sans titre" }, 16f, true))
             val etat = if (p.video != null) "🎬 vidéo prête" else "${p.scenes.count { it.image != null }}/${p.scenes.size} images"
-            k.addView(texte("${if (p.style == "photo") "Photos" else "Dessin animé 3D"} · ${p.scenes.size} scènes · $etat · ${fmt.format(Date(p.modifie))}", 13f, couleur = Couleurs.DOUX))
+            k.addView(texte("${nomStyle(p.style)} · ${p.scenes.size} scènes · $etat · ${fmt.format(Date(p.modifie))}", 13f, couleur = Couleurs.DOUX))
             k.addView(rangee(
                 bouton("Ouvrir", "noir") { ouvrirEditeur(p) },
                 bouton("Supprimer", "danger") {
@@ -279,6 +280,10 @@ class MainActivity : Activity() {
         }
         return page(c)
     }
+
+    private fun nomStyle(s: String) = when (s) { "photo" -> "Photos"; "3d" -> "Illustrations 3D"; else -> "Dessin animé" }
+
+    private val STYLES = listOf("anime", "3d", "photo")
 
     private fun ouvrirEditeur(p: Projet) {
         projet = p
@@ -297,11 +302,12 @@ class MainActivity : Activity() {
         val c = colonne(16, 10)
         c.addView(rangee(bouton("← Projets") { retourProjets() }, texte("Modifier la vidéo", 18f, true)))
         val titre = champ("Titre (bandeau jaune)", p.titre)
-        val style = liste(listOf("Dessin animé 3D (images IA)", "Photos réelles"), if (p.style == "photo") 1 else 0)
-        val persos = champ("Nom | homme ou femme | description en anglais", FormatRepliques.persosVersTexte(p), 2)
+        val style = liste(listOf("Dessin animé (personnages animés)", "Illustrations 3D (images fixes)", "Photos réelles"),
+            STYLES.indexOf(p.style).coerceAtLeast(0))
+        val persos = champ("Nom | homme/femme | #couleur | rond/grand/chat | description", FormatRepliques.persosVersTexte(p), 2)
         c.addView(texte("Titre", 13f, true, Couleurs.DOUX)); c.addView(pleineLargeur(titre))
         c.addView(texte("Style des images", 13f, true, Couleurs.DOUX)); c.addView(pleineLargeur(style))
-        c.addView(texte("Personnages (un par ligne) — la description en anglais sert à les dessiner pareil à chaque image", 13f, true, Couleurs.DOUX))
+        c.addView(texte("Personnages (un par ligne) : Nom | homme/femme | #couleur | forme (rond, grand, chat) | description en anglais (pour les illustrations 3D)", 13f, true, Couleurs.DOUX))
         c.addView(pleineLargeur(persos))
 
         val champsScenes = mutableListOf<ChampsScene>()
@@ -321,7 +327,7 @@ class MainActivity : Activity() {
             } else {
                 k.addView(texte("Pas encore d'image", 13f, couleur = Couleurs.DOUX))
             }
-            val prompt = champ(if (p.style == "photo") "Mots-clés de la photo (en anglais)" else "Description de l'image (en anglais)",
+            val prompt = champ(when (p.style) { "photo" -> "Mots-clés de la photo (en anglais)"; "anime" -> "Décor de la scène (en anglais, sans personnage)"; else -> "Description de l'image (en anglais)" },
                 if (p.style == "photo") s.motsCles else s.prompt, 2)
             val reps = champ("Une réplique par ligne : « Nom: texte » (sans nom = narrateur)", FormatRepliques.versTexte(p, s), 3)
             k.addView(pleineLargeur(prompt))
@@ -355,7 +361,7 @@ class MainActivity : Activity() {
         val ch = champsEditeur ?: return
         p.titre = ch.titre.text.toString().trim()
         val ancienStyle = p.style
-        p.style = if (ch.style.selectedItemPosition == 1) "photo" else "3d"
+        p.style = STYLES.getOrElse(ch.style.selectedItemPosition) { "anime" }
         p.persos.clear(); p.persos.addAll(FormatRepliques.persosDepuisTexte(ch.persos.text.toString()))
         ch.scenes.forEachIndexed { i, cs ->
             if (i >= p.scenes.size) return@forEachIndexed
@@ -493,6 +499,31 @@ class MainActivity : Activity() {
         info("Titre et description copiés ✔")
     }
 
+    private var lecteur: android.media.MediaPlayer? = null
+
+    /** Fait écouter une voix Gemini (phrase d'essai dans la langue choisie). */
+    private fun ecouterGemini(cle: String, nomVoix: String) {
+        if (cle.isBlank()) { alerte("Clé Gemini", "Colle d'abord ta clé Gemini (gratuite sur aistudio.google.com)."); return }
+        val phrase = when (reglages.langue) {
+            "ar" -> "مرحبا! هذا هو صوتي لفيديوهاتك."
+            "en" -> "Hi! This is my voice for your videos."
+            else -> "Salut ! Voici ma voix pour tes vidéos. Abonne-toi !"
+        }
+        enFond("Écoute de $nomVoix", { suivi ->
+            suivi.texte("Création de l'extrait…")
+            val dossier = File(cacheDir, "voix_gemini").apply { mkdirs() }
+            val parole = GeminiVoix.synthetiser(dossier, cle, phrase, nomVoix, reglages.styleVoix) { suivi.texte(it) }
+            val f = File(cacheDir, "essai_voix.wav")
+            Audio.ecrireWav(f, parole.pcm)
+            f
+        }, { f ->
+            try {
+                lecteur?.release()
+                lecteur = android.media.MediaPlayer().apply { setDataSource(f.absolutePath); prepare(); start() }
+            } catch (e: Exception) { info("Lecture impossible : ${e.message}") }
+        })
+    }
+
     // ------------------------------------------------------------------ RÉGLAGES
 
     private fun ecranReglages(): View {
@@ -518,8 +549,35 @@ class MainActivity : Activity() {
         k2.addView(pleineLargeur(pexels))
         c.addView(k2)
 
+        val kv = carte()
+        kv.addView(texte("🔊 Voix", 16f, true))
+        val moteurs = listOf("gemini" to "Voix Google Gemini (naturelles, gratuites)", "android" to "Voix du téléphone")
+        val moteur = liste(moteurs.map { it.second }, moteurs.indexOfFirst { it.first == reglages.moteurVoix }.coerceAtLeast(0))
+        val gemini = champ(if (reglages.gemini.isBlank()) "Clé Gemini (AIza…)" else "Clé Gemini enregistrée ✔", "", secret = true)
+        kv.addView(pleineLargeur(moteur))
+        kv.addView(pleineLargeur(gemini))
+        kv.addView(texte("Gratuite sur aistudio.google.com → Get API key. Avec l'offre gratuite, Google peut utiliser les textes pour améliorer ses services.", 13f, couleur = Couleurs.DOUX).apply {
+            setOnClickListener { ouvrirLien("https://aistudio.google.com/apikey") }
+        })
+        val nomsG = GeminiVoix.VOIX.keys.toList()
+        val libG = nomsG.map { GeminiVoix.libelle(it) }
+        val choixG = listOf("Narrateur" to reglages.geminiNarrateur, "Personnages hommes" to reglages.geminiHomme,
+            "Personnages femmes" to reglages.geminiFemme).map { (titre, actuelle) ->
+            val sp = liste(libG, nomsG.indexOf(actuelle).coerceAtLeast(0))
+            kv.addView(texte(titre, 13f, true, Couleurs.DOUX))
+            kv.addView(rangee(sp, bouton("▶️") {
+                val cle = gemini.text.toString().trim().ifEmpty { reglages.gemini }
+                ecouterGemini(cle, nomsG[sp.selectedItemPosition])
+            }))
+            sp
+        }
+        val styleVoix = champ("Ton de la voix (ex. : énergique et chaleureux)", reglages.styleVoix)
+        kv.addView(texte("Ton de la voix", 13f, true, Couleurs.DOUX))
+        kv.addView(pleineLargeur(styleVoix))
+        c.addView(kv)
+
         val k3 = carte()
-        k3.addView(texte("Langue et voix", 16f, true))
+        k3.addView(texte("Langue (et voix du téléphone)", 16f, true))
         val langue = liste(LANGUES.map { it.second }, LANGUES.indexOfFirst { it.first == reglages.langue }.coerceAtLeast(0))
         val pays = liste(PAYS.map { it.second }, PAYS.indexOfFirst { it.first == reglages.pays }.coerceAtLeast(0))
         val vitesses = listOf(0.9f, 1.0f, 1.05f, 1.15f, 1.25f)
@@ -559,6 +617,12 @@ class MainActivity : Activity() {
 
         c.addView(pleineLargeur(bouton("💾 Enregistrer les réglages", "principal") {
             groq.text.toString().trim().takeIf { it.isNotEmpty() }?.let { reglages.groq = it }
+            gemini.text.toString().trim().takeIf { it.isNotEmpty() }?.let { reglages.gemini = if (it == "-") "" else it }
+            reglages.moteurVoix = moteurs[moteur.selectedItemPosition].first
+            reglages.geminiNarrateur = nomsG[choixG[0].selectedItemPosition]
+            reglages.geminiHomme = nomsG[choixG[1].selectedItemPosition]
+            reglages.geminiFemme = nomsG[choixG[2].selectedItemPosition]
+            reglages.styleVoix = styleVoix.text.toString()
             pollinations.text.toString().trim().takeIf { it.isNotEmpty() }?.let { reglages.pollinations = if (it == "-") "" else it }
             pexels.text.toString().trim().takeIf { it.isNotEmpty() }?.let { reglages.pexels = if (it == "-") "" else it }
             val ancienneLangue = reglages.langue

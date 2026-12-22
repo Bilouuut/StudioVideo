@@ -218,7 +218,12 @@ object Images {
         "soft global illumination, vibrant saturated colors, cinematic lighting, highly detailed 3D render, " +
         "family friendly, no text, no letters, no watermark"
 
+    private const val STYLE_DECOR = "3D animated movie background environment, vibrant saturated colors, soft global " +
+        "illumination, cinematic lighting, highly detailed 3D render, wide open empty ground in the lower half of the " +
+        "image, no characters, no people, no animals, no creatures, no text, no letters, no watermark"
+
     fun promptComplet(p: Projet, s: Scene): String {
+        if (p.style == "anime") return "${s.prompt.trim().trimEnd('.')}. $STYLE_DECOR"
         var prompt = s.prompt.trim().trimEnd('.')
         for (perso in p.persos) {
             if (perso.description.isBlank()) continue
@@ -332,6 +337,12 @@ object Ecrivain {
             sb.append("Pas de personnages : toutes les répliques ont \"speaker\": \"Narrateur\". ")
             sb.append("Pour chaque scène, \"stock_keywords_en\" = 2 à 5 mots-clés EN ANGLAIS décrivant une photo générique ")
             sb.append("de banque d'images (ex. \"person using smartphone\"), jamais de marque, de logo ni de personne célèbre.\n")
+        } else if (style == "anime") {
+            sb.append("\nStyle : dessin animé où deux personnages ORIGINAUX dialoguent (ils seront animés par l'appli). ")
+            sb.append("Pour chaque personnage : \"color\" = couleur hexadécimale vive (ex. \"#F4A261\"), ")
+            sb.append("\"shape\" = \"rond\", \"grand\" ou \"chat\" (choisis deux formes différentes). ")
+            sb.append("Pour chaque scène, \"image_prompt_en\" décrit EN ANGLAIS uniquement le DÉCOR (lieu, ambiance, ")
+            sb.append("lumière), SANS aucun personnage, personne ni animal. Le narrateur peut conclure.\n")
         } else {
             sb.append("\nStyle : dessin animé 3D. Deux personnages ORIGINAUX (jamais de personnages existants de films ou ")
             sb.append("de marques) dialoguent. \"description_en\" décrit leur apparence EN ANGLAIS (espèce ou forme, couleurs, ")
@@ -345,7 +356,7 @@ fin qui donne envie de s'abonner.
 
 Réponds UNIQUEMENT avec ce JSON (pas de texte avant ou après, pas de markdown) :
 {"title": "titre accrocheur (6 mots max)",
- "characters": [{"name": "Zaki", "gender": "male", "description_en": "a small round orange fox cub with big green eyes and a blue scarf"}],
+ "characters": [{"name": "Zaki", "gender": "male", "color": "#F4A261", "shape": "rond", "description_en": "a small round orange fox cub with big green eyes and a blue scarf"}],
  "scenes": [{"image_prompt_en": "...", "stock_keywords_en": "...", "lines": [{"speaker": "Zaki", "text": "..."}]}],
  "sources": ["https://adresse-reelle-de-chaque-source"],
  "youtube": {"title": "60 caractères max, honnête", "description": "2 à 4 phrases + 3 hashtags", "tags": ["10 mots-clés"]}}
@@ -379,7 +390,9 @@ Réponds UNIQUEMENT avec ce JSON (pas de texte avant ou après, pas de markdown)
         o.optJSONArray("characters")?.let { a ->
             for (i in 0 until a.length()) a.getJSONObject(i).let {
                 val genre = if (it.optString("gender").lowercase(Locale.ROOT).startsWith("f")) "femme" else "homme"
-                p.persos.add(Perso(it.optString("name").ifBlank { "Perso${i + 1}" }, genre, it.optString("description_en")))
+                val forme = it.optString("shape").lowercase(Locale.ROOT).let { f -> if (f in Personnages.FORMES) f else Personnages.FORMES[i % 3] }
+                val couleur = it.optString("color").takeIf { c -> Regex("#[0-9a-fA-F]{6}").matches(c) } ?: ""
+                p.persos.add(Perso(it.optString("name").ifBlank { "Perso${i + 1}" }, genre, it.optString("description_en"), couleur, forme))
             }
         }
         val sc = o.optJSONArray("scenes") ?: throw ErreurStudio("il manque \"scenes\"")
@@ -396,7 +409,8 @@ Réponds UNIQUEMENT avec ce JSON (pas de texte avant ou après, pas de markdown)
             if (reps.isNotEmpty()) p.scenes.add(Scene(s.optString("image_prompt_en"), s.optString("stock_keywords_en"), reps))
         }
         if (p.scenes.size < 3) throw ErreurStudio("il faut au moins 3 scènes avec des répliques")
-        if (style == "3d" && p.scenes.count { it.prompt.isBlank() } > 1) throw ErreurStudio("chaque scène doit avoir \"image_prompt_en\"")
+        if (style != "photo" && p.scenes.count { it.prompt.isBlank() } > 1) throw ErreurStudio("chaque scène doit avoir \"image_prompt_en\"")
+        if (style == "anime" && p.persos.isEmpty()) throw ErreurStudio("il faut au moins un personnage dans \"characters\"")
         if (style == "photo" && p.scenes.count { it.motsCles.isBlank() } > 1) throw ErreurStudio("chaque scène doit avoir \"stock_keywords_en\"")
         p.sources.addAll(Projet.listeDe(o.optJSONArray("sources")).filter { it.startsWith("http") })
         if (p.sources.isEmpty() && !articles.isNullOrEmpty()) p.sources.addAll(articles.take(3).map { it.url })

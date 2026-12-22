@@ -38,9 +38,31 @@ class Reglages(context: Context) {
     var vitesse: Float
         get() = p.getFloat("vitesse", 1.05f)
         set(v) = p.edit().putFloat("vitesse", v).apply()
+
+    // Voix Gemini (gratuites, clé sur aistudio.google.com)
+    var gemini: String
+        get() = p.getString("gemini", "") ?: ""
+        set(v) = p.edit().putString("gemini", v.trim()).apply()
+    var geminiNarrateur: String
+        get() = p.getString("gNarrateur", "Charon") ?: "Charon"
+        set(v) = p.edit().putString("gNarrateur", v).apply()
+    var geminiHomme: String
+        get() = p.getString("gHomme", "Puck") ?: "Puck"
+        set(v) = p.edit().putString("gHomme", v).apply()
+    var geminiFemme: String
+        get() = p.getString("gFemme", "Kore") ?: "Kore"
+        set(v) = p.edit().putString("gFemme", v).apply()
+    var styleVoix: String
+        get() = p.getString("styleVoix", "énergique et chaleureux, rythme vif de vidéo YouTube Short") ?: ""
+        set(v) = p.edit().putString("styleVoix", v.trim()).apply()
+    /** "gemini" ou "android" */
+    var moteurVoix: String
+        get() = p.getString("moteurVoix", "gemini") ?: "gemini"
+        set(v) = p.edit().putString("moteurVoix", v).apply()
 }
 
-class Perso(var nom: String, var genre: String, var description: String)
+class Perso(var nom: String, var genre: String, var description: String,
+            var couleur: String = "", var forme: String = "rond")
 class Replique(var qui: String?, var texte: String)
 class Scene(
     var prompt: String,
@@ -54,7 +76,7 @@ class Scene(
 class Projet(
     val id: String,
     var titre: String,
-    var style: String, // "3d" ou "photo"
+    var style: String, // "anime" (personnages animés), "3d" (illustrations fixes) ou "photo"
     var graine: Int,
     val persos: MutableList<Perso>,
     val scenes: MutableList<Scene>,
@@ -91,7 +113,10 @@ class Projet(
         put("id", id); put("titre", titre); put("style", style); put("graine", graine)
         put("modifie", modifie); put("video", video ?: "")
         put("persos", JSONArray().apply {
-            persos.forEach { put(JSONObject().put("nom", it.nom).put("genre", it.genre).put("description", it.description)) }
+            persos.forEach {
+                put(JSONObject().put("nom", it.nom).put("genre", it.genre).put("description", it.description)
+                    .put("couleur", it.couleur).put("forme", it.forme))
+            }
         })
         put("scenes", JSONArray().apply {
             scenes.forEach { s ->
@@ -123,7 +148,8 @@ class Projet(
             val persos = mutableListOf<Perso>()
             o.optJSONArray("persos")?.let { a ->
                 for (i in 0 until a.length()) a.getJSONObject(i).let {
-                    persos.add(Perso(it.optString("nom"), it.optString("genre", "homme"), it.optString("description")))
+                    persos.add(Perso(it.optString("nom"), it.optString("genre", "homme"), it.optString("description"),
+                        it.optString("couleur"), it.optString("forme", "rond")))
                 }
             }
             val scenes = mutableListOf<Scene>()
@@ -201,13 +227,24 @@ object FormatRepliques {
         return l
     }
 
+    /** Une ligne par personnage : Nom | homme/femme | couleur | forme | description en anglais */
     fun persosVersTexte(p: Projet): String =
-        p.persos.joinToString("\n") { "${it.nom} | ${it.genre} | ${it.description}" }
+        p.persos.joinToString("\n") { "${it.nom} | ${it.genre} | ${it.couleur.ifBlank { "auto" }} | ${it.forme} | ${it.description}" }
 
     fun persosDepuisTexte(texte: String): MutableList<Perso> = texte.lines().mapNotNull { l ->
         val parts = l.split("|").map { it.trim() }
-        if (parts.isEmpty() || parts[0].isEmpty()) null
-        else Perso(parts[0], parts.getOrNull(1)?.lowercase(Locale.ROOT)?.let { if (it.startsWith("f")) "femme" else "homme" } ?: "homme",
-            parts.getOrNull(2) ?: "")
+        if (parts.isEmpty() || parts[0].isEmpty()) return@mapNotNull null
+        val genre = parts.getOrNull(1)?.lowercase(Locale.ROOT)?.let { if (it.startsWith("f")) "femme" else "homme" } ?: "homme"
+        var couleur = ""; var forme = "rond"; val desc = StringBuilder()
+        for (x in parts.drop(2)) {
+            val b = x.lowercase(Locale.ROOT)
+            when {
+                b.startsWith("#") && b.length in 4..9 -> couleur = x
+                b == "auto" -> {}
+                b in Personnages.FORMES -> forme = b
+                else -> { if (desc.isNotEmpty()) desc.append(", "); desc.append(x) }
+            }
+        }
+        Perso(parts[0], genre, desc.toString(), couleur, forme)
     }.toMutableList()
 }
