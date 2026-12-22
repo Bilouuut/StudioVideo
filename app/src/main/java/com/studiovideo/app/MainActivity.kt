@@ -441,6 +441,17 @@ class MainActivity : Activity() {
     }
 
     private fun lancerRendu(p: Projet) {
+        if (reglages.moteurVoix == "gemini" && reglages.gemini.isBlank()) {
+            AlertDialog.Builder(this).setTitle("Voix du téléphone")
+                .setMessage("Aucune clé Gemini : la vidéo utilisera la voix du téléphone, qui sonne robotique.\n\nPour des voix naturelles (gratuites), colle une clé Gemini dans Réglages → 🔊 Voix.")
+                .setPositiveButton("Aller aux Réglages") { _, _ -> afficher("reglages") }
+                .setNegativeButton("Continuer quand même") { _, _ -> rendre(p) }.show()
+            return
+        }
+        rendre(p)
+    }
+
+    private fun rendre(p: Projet) {
         val rendu = Rendu(this, reglages, voix)
         enFond("Création de la vidéo", { suivi ->
             suivi.texte("Préparation… garde l'appli ouverte.")
@@ -449,7 +460,7 @@ class MainActivity : Activity() {
             p.video = uri.toString(); p.enregistrer(this)
             afficher("editeur")
             AlertDialog.Builder(this).setTitle("Vidéo prête 🎬")
-                .setMessage("Enregistrée dans ta galerie (dossier Films/StudioVideo).")
+                .setMessage("Enregistrée dans ta galerie (dossier Films/StudioVideo).\n\n${rendu.rapportVoix}")
                 .setPositiveButton("▶️ Voir") { _, _ -> voirVideo(p) }
                 .setNeutralButton("📤 Partager") { _, _ -> partagerVideo(p) }
                 .setNegativeButton("Fermer", null).show()
@@ -554,6 +565,7 @@ class MainActivity : Activity() {
         val moteurs = listOf("gemini" to "Voix Google Gemini (naturelles, gratuites)", "android" to "Voix du téléphone")
         val moteur = liste(moteurs.map { it.second }, moteurs.indexOfFirst { it.first == reglages.moteurVoix }.coerceAtLeast(0))
         val gemini = champ(if (reglages.gemini.isBlank()) "Clé Gemini (AIza…)" else "Clé Gemini enregistrée ✔", "", secret = true)
+        if (reglages.gemini.isBlank()) kv.addView(texte("⚠️ Sans clé Gemini, c'est la voix du téléphone (robotique) qui est utilisée.", 14f, true, Couleurs.ROUGE))
         kv.addView(pleineLargeur(moteur))
         kv.addView(pleineLargeur(gemini))
         kv.addView(texte("Gratuite sur aistudio.google.com → Get API key. Avec l'offre gratuite, Google peut utiliser les textes pour améliorer ses services.", 13f, couleur = Couleurs.DOUX).apply {
@@ -575,6 +587,20 @@ class MainActivity : Activity() {
         kv.addView(texte("Ton de la voix", 13f, true, Couleurs.DOUX))
         kv.addView(pleineLargeur(styleVoix))
         c.addView(kv)
+
+        val ks = carte()
+        ks.addView(texte("💬 Sous-titres", 16f, true))
+        val modesST = listOf("phrase" to "Phrase entière, lisible (mot prononcé en jaune)", "mots" to "Gros mots, 3 par 3 (style TikTok)")
+        val positionsST = listOf("bas" to "En bas", "milieu" to "Au milieu", "haut" to "En haut")
+        val taillesST = listOf(0.044f to "Petits", 0.052f to "Moyens", 0.062f to "Grands")
+        val modeST = liste(modesST.map { it.second }, modesST.indexOfFirst { it.first == reglages.sousTitres }.coerceAtLeast(0))
+        val posST = liste(positionsST.map { it.second }, positionsST.indexOfFirst { it.first == reglages.positionST }.coerceAtLeast(0))
+        val tailST = liste(taillesST.map { it.second }, taillesST.indexOfFirst { it.first == reglages.tailleST }.let { if (it < 0) 1 else it })
+        ks.addView(pleineLargeur(modeST))
+        ks.addView(rangee(texte("Position :"), posST))
+        ks.addView(rangee(texte("Taille :"), tailST))
+        ks.addView(texte("Sur YouTube Shorts, le titre et le nom de la chaîne s'affichent en bas de l'écran : si tes sous-titres sont cachés, choisis « Au milieu ».", 13f, couleur = Couleurs.DOUX))
+        c.addView(ks)
 
         val k3 = carte()
         k3.addView(texte("Langue (et voix du téléphone)", 16f, true))
@@ -623,6 +649,9 @@ class MainActivity : Activity() {
             reglages.geminiHomme = nomsG[choixG[1].selectedItemPosition]
             reglages.geminiFemme = nomsG[choixG[2].selectedItemPosition]
             reglages.styleVoix = styleVoix.text.toString()
+            reglages.sousTitres = modesST[modeST.selectedItemPosition].first
+            reglages.positionST = positionsST[posST.selectedItemPosition].first
+            reglages.tailleST = taillesST[tailST.selectedItemPosition].first
             pollinations.text.toString().trim().takeIf { it.isNotEmpty() }?.let { reglages.pollinations = if (it == "-") "" else it }
             pexels.text.toString().trim().takeIf { it.isNotEmpty() }?.let { reglages.pexels = if (it == "-") "" else it }
             val ancienneLangue = reglages.langue

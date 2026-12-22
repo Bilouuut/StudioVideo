@@ -51,9 +51,14 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
 
     private class Groupe(val debut: Double, val fin: Double, val mots: List<Pair<Double, String>>, val qui: String?)
     private class Plan(val index: Int, val debut: Double, val fin: Double)
-    private class Ligne(val debut: Double, val fin: Double, val qui: String?)
+    private class Ligne(val debut: Double, val fin: Double, val qui: String?, val texte: String = "",
+                        val mots: List<Pair<Double, String>> = emptyList())
 
     @Volatile var annule = false
+
+    /** Compte rendu des voix utilisées (affiché à la fin). */
+    var rapportVoix = ""
+        private set
 
     fun creer(p: Projet, progres: (String, Float) -> Unit): Uri {
         // ---------- 1. voix
@@ -67,6 +72,7 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         val total = p.scenes.sumOf { it.repliques.size }.coerceAtLeast(1)
         var fait = 0
         var replisAndroid = 0
+        var raisonRepli = ""
         val hommes = p.persos.filter { it.genre == "homme" }
         val femmes = p.persos.filter { it.genre == "femme" }
         p.scenes.forEachIndexed { i, s ->
@@ -86,11 +92,12 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
                     } catch (e: ErreurStudio) {
                         if (e.message?.contains("Clé Gemini") == true) throw e
                         replisAndroid++
+                        raisonRepli = e.message ?: ""
                         voixAndroid(rep.texte, perso, hommes, femmes)
                     }
                 } else voixAndroid(rep.texte, perso, hommes, femmes)
                 morceaux.add(parole.pcm)
-                lignes.add(Ligne(t, t + parole.duree, perso?.nom))
+                lignes.add(Ligne(t, t + parole.duree, perso?.nom, rep.texte, parole.mots.map { (x, m) -> (t + x) to m }))
                 groupes.addAll(grouper(parole.mots.map { (x, m) -> (t + x) to m }, t + parole.duree, perso?.nom))
                 t += parole.duree
                 morceaux.add(Audio.silence(PAUSE_ENTRE)); t += PAUSE_ENTRE
@@ -104,7 +111,14 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         val pcm = ShortArray(morceaux.sumOf { it.size })
         var pos = 0
         for (m in morceaux) { System.arraycopy(m, 0, pcm, pos, m.size); pos += m.size }
-        if (replisAndroid > 0) progres("$replisAndroid réplique(s) avec la voix du téléphone (Gemini indisponible)", 0.3f)
+        rapportVoix = when {
+            !geminiActif && r.gemini.isBlank() ->
+                "Voix utilisée : celle du téléphone (robotique). Pour des voix naturelles, colle une clé Gemini gratuite dans Réglages → 🔊 Voix."
+            !geminiActif -> "Voix utilisée : celle du téléphone (choisie dans Réglages)."
+            replisAndroid == 0 -> "Voix utilisée : Google Gemini ✔"
+            replisAndroid == total -> "⚠️ Gemini n'a pas répondu : voix du téléphone utilisée. Raison : $raisonRepli"
+            else -> "⚠️ $replisAndroid réplique(s) sur $total avec la voix du téléphone (Gemini : $raisonRepli)"
+        }
 
         // ---------- 2. ouverture de la bouche : volume de la voix, 30 fois par seconde
         val niveaux = niveauxBouche(pcm, lignes)
@@ -380,7 +394,15 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
         private val couleurs = acteurs.mapIndexed { i, a -> Personnages.couleurDe(a, i) }
         private val positions = when (acteurs.size) { 1 -> listOf(0.5f); 2 -> listOf(0.27f, 0.73f); else -> listOf(0.18f, 0.5f, 0.82f) }
         private val hauteurPerso = H * (if (acteurs.size >= 3) 0.25f else 0.30f)
-        private val sol = H * 0.83f
+        private val modePhrase = r.sousTitres == "phrase"
+        private val position = r.positionST
+        private val sol = H * (if (modePhrase && position == "bas") 0.74f else 0.83f)
+        private val texteST = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); textSize = W * r.tailleST; color = Color.WHITE
+        }
+        private var cleST = ""
+        private var mepST: StaticLayout? = null
+        private val fondST = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 10, 10, 15) }
         private val clignements: List<List<Double>> = acteurs.map { a ->
             val rnd = java.util.Random(a.nom.hashCode().toLong())
             val l = mutableListOf<Double>()
@@ -412,7 +434,53 @@ class Rendu(private val ctx: Context, private val r: Reglages, private val voix:
             if (scene == 0 && bandeau != null) dessinerBandeau(c)
             val cr = p.scenes[scene].credit
             if (cr != null && !cr.contains("IA")) c.drawText(cr, W * 0.04f, H * 0.80f, credit)
-            if (groupe != null) dessinerSousTitre(c, groupe, t)
+            if (modePhrase) dessinerPhrase(c, t)
+            else if (groupe != null) dessinerSousTitre(c, groupe, t)
+        }
+
+        /** Phrase entière, lisible, sur fond sombre ; le mot prononcé est en jaune. */
+        private fun dessinerPhrase(c: Canvas, t: Double) {
+            val l = lignes.lastOrNull { t >= it.debut && t < it.fin + 0.2 } ?: return
+            if (l.texte.isBlank()) return
+            val actif = l.mots.indexOfLast { it.first <= t }
+            val cle = "${l.debut}|$actif"
+            if (cle != cleST) {
+                cleST = cle
+                val sp = android.text.SpannableString(l.texte)
+                val mots = Regex("\\S+").findAll(l.texte).toList()
+                if (actif in mots.indices) {
+                    sp.setSpan(android.text.style.ForegroundColorSpan(JAUNE), mots[actif].range.first,
+                        mots[actif].range.last + 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                mepST = StaticLayout.Builder.obtain(sp, 0, sp.length, texteST, (W * 0.84f).toInt())
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.08f).setMaxLines(4).build()
+            }
+            val mep = mepST ?: return
+            val marge = W * 0.035f
+            val largeur = (0 until mep.lineCount).maxOf { mep.getLineWidth(it) } + marge * 2
+            val hauteur = mep.height + marge * 1.4f
+            val haut = when (position) {
+                "haut" -> H * 0.22f
+                "milieu" -> H * 0.5f - hauteur / 2
+                else -> H * 0.88f - hauteur
+            }
+            val gauche = (W - largeur) / 2
+            c.drawRoundRect(RectF(gauche, haut, gauche + largeur, haut + hauteur), marge, marge, fondST)
+            // nom de celui qui parle, dans sa couleur
+            val j = acteurs.indexOfFirst { it.nom.equals(l.qui ?: "", ignoreCase = true) }
+            if (j >= 0) {
+                val nom = acteurs[j].nom
+                val lw = etiquette.measureText(nom) + W * 0.05f
+                val lh = etiquette.textSize * 1.55f
+                val top = haut - lh * 0.6f
+                c.drawRoundRect(RectF(gauche + marge, top, gauche + marge + lw, top + lh), lh / 2, lh / 2,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = couleurs[j] })
+                c.drawText(nom, gauche + marge + W * 0.025f, top + lh * 0.7f, etiquette)
+            }
+            c.save()
+            c.translate((W - mep.width) / 2f, haut + marge * 0.7f)
+            mep.draw(c)
+            c.restore()
         }
 
         private fun dessinerActeurs(c: Canvas, t: Double) {

@@ -55,6 +55,18 @@ class Reglages(context: Context) {
     var styleVoix: String
         get() = p.getString("styleVoix", "énergique et chaleureux, rythme vif de vidéo YouTube Short") ?: ""
         set(v) = p.edit().putString("styleVoix", v.trim()).apply()
+    /** Sous-titres : "phrase" (phrase entière) ou "mots" (gros mots par mots) */
+    var sousTitres: String
+        get() = p.getString("sousTitres", "phrase") ?: "phrase"
+        set(v) = p.edit().putString("sousTitres", v).apply()
+    /** "bas", "milieu" ou "haut" */
+    var positionST: String
+        get() = p.getString("positionST", "bas") ?: "bas"
+        set(v) = p.edit().putString("positionST", v).apply()
+    var tailleST: Float
+        get() = p.getFloat("tailleST", 0.052f)
+        set(v) = p.edit().putFloat("tailleST", v).apply()
+
     /** "gemini" ou "android" */
     var moteurVoix: String
         get() = p.getString("moteurVoix", "gemini") ?: "gemini"
